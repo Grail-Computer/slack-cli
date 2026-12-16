@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 
 	"github.com/howar31/slk/internal/api"
 	"github.com/howar31/slk/internal/output"
@@ -105,20 +107,114 @@ type userListOpts struct {
 	IncludeDeactivated bool
 }
 
+// userHit is one user in list, search, info and by-email output. Name is the
+// Slack handle, which is often unrelated to the person's name, so the real
+// and display names are emitted as their own fields for agents to match on.
+// Email is only present when the token has users:read.email.
+type userHit struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	RealName    string `json:"real_name,omitempty"`
+	DisplayName string `json:"display_name,omitempty"`
+	Email       string `json:"email,omitempty"`
+	Title       string `json:"title,omitempty"`
+	TZ          string `json:"tz,omitempty"`
+	IsBot       bool   `json:"is_bot,omitempty"`
+	Deleted     bool   `json:"deleted,omitempty"`
+}
+
+// label is the most human name available for the user.
+func (u userHit) label() string {
+	for _, s := range []string{u.RealName, u.DisplayName, u.Name} {
+		if s != "" {
+			return s
+		}
+	}
+	return u.ID
+}
+
+func (u userHit) Concise() string {
+	s := fmt.Sprintf("%s (%s) @%s", u.label(), u.ID, u.Name)
+	if u.DisplayName != "" && u.DisplayName != u.label() && u.DisplayName != u.Name {
+		s += " display=" + u.DisplayName
+	}
+	if u.Email != "" {
+		s += " <" + u.Email + ">"
+	}
+	if u.Title != "" {
+		s += " — " + u.Title
+	}
+	if u.IsBot {
+		s += " [bot]"
+	}
+	if u.Deleted {
+		s += " [deactivated]"
+	}
+	return s
+}
+
+// slackUser is the subset of a Slack user object that userHit is built from.
+type slackUser struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	RealName string `json:"real_name"`
+	TZ       string `json:"tz"`
+	IsBot    bool   `json:"is_bot"`
+	Deleted  bool   `json:"deleted"`
+	Profile  struct {
+		RealName    string `json:"real_name"`
+		DisplayName string `json:"display_name"`
+		Email       string `json:"email"`
+		Title       string `json:"title"`
+	} `json:"profile"`
+}
+
+func (m slackUser) hit() userHit {
+	real := m.RealName
+	if real == "" {
+		real = m.Profile.RealName
+	}
+	return userHit{
+		ID:          m.ID,
+		Name:        m.Name,
+		RealName:    real,
+		DisplayName: m.Profile.DisplayName,
+		Email:       m.Profile.Email,
+		Title:       m.Profile.Title,
+		TZ:          m.TZ,
+		// Slackbot is flagged is_bot=false by the API but is functionally a
+		// system bot — treat it as one.
+		IsBot:   m.IsBot || m.ID == "USLACKBOT",
+		Deleted: m.Deleted,
+	}
+}
+
+// parseUserObject extracts the "user" object from a users.info or
+// users.lookupByEmail raw response.
+func parseUserObject(raw []byte) (userHit, error) {
+	var resp struct {
+		User slackUser `json:"user"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return userHit{}, err
+	}
+	return resp.User.hit(), nil
+}
+
 // fetchUsers pages through users.list and returns trimmed user hits. Kept
 // unfiltered for `search users`, which performs its own client-side narrowing
 // via --query and should not silently drop bots / deactivated accounts.
-func fetchUsers(client *api.Client) ([]searchHit, error) {
+func fetchUsers(client *api.Client) ([]userHit, error) {
 	return fetchUsersWith(client, userListOpts{IncludeBots: true, IncludeDeactivated: true})
 }
 
 // fetchUsersWith pages through users.list honoring caller-supplied
 // pagination + filter knobs. Pagination stops once Limit results have
 // accumulated so a tight --limit does not pay for unused pages.
-func fetchUsersWith(client *api.Client, opts userListOpts) ([]searchHit, error) {
+func fetchUsersWith(client *api.Client, opts userListOpts) ([]userHit, error) {
 	params := map[string]string{"limit": "200"}
 	cursor := opts.Cursor
-	var hits []searchHit
+	var hits []userHit
 	const maxPages = 10
 	for page := 0; page < maxPages; page++ {
 		if cursor != "" {
@@ -131,13 +227,7 @@ func fetchUsersWith(client *api.Client, opts userListOpts) ([]searchHit, error) 
 			return hits, err
 		}
 		var resp struct {
-			Members []struct {
-				ID       string `json:"id"`
-				Name     string `json:"name"`
-				RealName string `json:"real_name"`
-				IsBot    bool   `json:"is_bot"`
-				Deleted  bool   `json:"deleted"`
-			} `json:"members"`
+			Members          []slackUser `json:"members"`
 			ResponseMetadata struct {
 				NextCursor string `json:"next_cursor"`
 			} `json:"response_metadata"`
@@ -146,16 +236,14 @@ func fetchUsersWith(client *api.Client, opts userListOpts) ([]searchHit, error) 
 			return hits, err
 		}
 		for _, m := range resp.Members {
-			// Slackbot is flagged is_bot=false by the API but is functionally a
-			// system bot — treat it as one for filtering purposes.
-			isBot := m.IsBot || m.ID == "USLACKBOT"
-			if isBot && !opts.IncludeBots {
+			h := m.hit()
+			if h.IsBot && !opts.IncludeBots {
 				continue
 			}
-			if m.Deleted && !opts.IncludeDeactivated {
+			if h.Deleted && !opts.IncludeDeactivated {
 				continue
 			}
-			hits = append(hits, searchHit{Name: m.Name, ID: m.ID, Extra: m.RealName})
+			hits = append(hits, h)
 			if opts.Limit > 0 && len(hits) >= opts.Limit {
 				return hits, nil
 			}
@@ -192,18 +280,11 @@ func newUserInfoCommand(g *GlobalFlags) *cobra.Command {
 				fmt.Fprintln(cmd.OutOrStdout(), string(raw))
 				return nil
 			}
-			var resp struct {
-				User struct {
-					ID       string `json:"id"`
-					Name     string `json:"name"`
-					RealName string `json:"real_name"`
-				} `json:"user"`
-			}
-			if err := json.Unmarshal(raw, &resp); err != nil {
+			hit, err := parseUserObject(raw)
+			if err != nil {
 				return err
 			}
-			hit := searchHit{Name: resp.User.Name, ID: resp.User.ID, Extra: resp.User.RealName}
-			return output.Emit(cmd.OutOrStdout(), g.Format, []searchHit{hit})
+			return output.Emit(cmd.OutOrStdout(), g.Format, []userHit{hit})
 		},
 	}
 	cmd.Flags().StringVar(&userID, "user", "", "user ID")
@@ -212,19 +293,9 @@ func newUserInfoCommand(g *GlobalFlags) *cobra.Command {
 }
 
 // parseUserByEmail extracts the user object from a users.lookupByEmail raw
-// response and returns a searchHit.
-func parseUserByEmail(raw []byte) (searchHit, error) {
-	var resp struct {
-		User struct {
-			ID       string `json:"id"`
-			Name     string `json:"name"`
-			RealName string `json:"real_name"`
-		} `json:"user"`
-	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return searchHit{}, err
-	}
-	return searchHit{Name: resp.User.Name, ID: resp.User.ID, Extra: resp.User.RealName}, nil
+// response.
+func parseUserByEmail(raw []byte) (userHit, error) {
+	return parseUserObject(raw)
 }
 
 func newUserByEmailCommand(g *GlobalFlags) *cobra.Command {
@@ -255,7 +326,7 @@ func newUserByEmailCommand(g *GlobalFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return output.Emit(cmd.OutOrStdout(), g.Format, []searchHit{hit})
+			return output.Emit(cmd.OutOrStdout(), g.Format, []userHit{hit})
 		},
 	}
 	cmd.Flags().StringVar(&email, "email", "", "email address to look up")
@@ -601,4 +672,69 @@ func newUserProfileCommand(g *GlobalFlags) *cobra.Command {
 	cmd.Flags().StringVar(&userID, "user", "", "user ID (defaults to current user when empty)")
 	cmd.Flags().BoolVar(&includeLocale, "include-locale", false, "include locale in response")
 	return cmd
+}
+
+// matchUsers narrows hits to users matching query and ranks the likeliest
+// person first. Every whitespace-separated token in query must appear
+// (case-insensitively) in the handle, real name, display name or email, so
+// "alice smith" matches "Alice Smith" and "alice@example.com" matches by
+// email. Results are ordered: active humans before bots and deactivated
+// accounts, then exact matches on a whole name, handle, display name, email
+// or email local part, then the first name, then Slack's order.
+func matchUsers(hits []userHit, query string) []userHit {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return hits
+	}
+	tokens := strings.Fields(q)
+	type ranked struct {
+		hit   userHit
+		score int
+	}
+	var out []ranked
+	for _, h := range hits {
+		fields := []string{
+			strings.ToLower(h.Name),
+			strings.ToLower(h.RealName),
+			strings.ToLower(h.DisplayName),
+			strings.ToLower(h.Email),
+		}
+		all := true
+		for _, t := range tokens {
+			found := false
+			for _, f := range fields {
+				if f != "" && strings.Contains(f, t) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				all = false
+				break
+			}
+		}
+		if !all {
+			continue
+		}
+		score := 0
+		if h.IsBot || h.Deleted {
+			score += 100
+		}
+		local, _, _ := strings.Cut(fields[3], "@")
+		first := strings.Fields(fields[1] + " " + fields[2])
+		switch {
+		case q == fields[0] || q == fields[1] || q == fields[2] || q == fields[3] || (local != "" && q == local):
+		case len(first) > 0 && q == first[0]:
+			score += 1
+		default:
+			score += 2
+		}
+		out = append(out, ranked{h, score})
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].score < out[j].score })
+	res := make([]userHit, len(out))
+	for i, r := range out {
+		res[i] = r.hit
+	}
+	return res
 }

@@ -302,3 +302,43 @@ func TestChannelMembers_HTTPTest(t *testing.T) {
 		t.Errorf("expected 2 HTTP calls, got %d", calls)
 	}
 }
+
+func TestChannelList_DMsCarryUserAndName(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "conversations.list"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true,
+				"channels": []map[string]any{
+					{"id": "D0123456789", "is_im": true, "user": "U0123456789"},
+					{"id": "C0123456789", "name": "general", "num_members": 3},
+				},
+				"response_metadata": map[string]any{"next_cursor": ""},
+			})
+		case strings.HasSuffix(r.URL.Path, "users.list"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":                true,
+				"members":           []map[string]any{{"id": "U0123456789", "name": "hello", "real_name": "Alice"}},
+				"response_metadata": map[string]any{"next_cursor": ""},
+			})
+		default:
+			t.Errorf("unexpected call %s", r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	c := api.New("xoxp-test")
+	c.BaseURL = srv.URL
+	hits, err := fetchChannelsWith(c, channelListOpts{Types: "im,public_channel"})
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if err := nameDMs(c, hits); err != nil {
+		t.Fatalf("nameDMs: %v", err)
+	}
+	if hits[0].User != "U0123456789" || hits[0].Name != "@Alice" || hits[0].Extra != "DM with U0123456789" {
+		t.Errorf("DM hit: %+v", hits[0])
+	}
+	if hits[1].User != "" || hits[1].Name != "general" {
+		t.Errorf("channel hit: %+v", hits[1])
+	}
+}

@@ -59,13 +59,49 @@ func newChannelListCommand(g *GlobalFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if !g.NoResolve {
+				// Best-effort: on failure the DMs still carry the user ID.
+				_ = nameDMs(client, hits)
+			}
 			return output.Emit(cmd.OutOrStdout(), g.Format, hits)
 		},
 	}
 	cmd.Flags().IntVar(&limit, "limit", 0, "max channels to return (0 = no client-side cap)")
 	cmd.Flags().StringVar(&cursor, "cursor", "", "initial pagination cursor")
-	cmd.Flags().StringVar(&types, "types", "public_channel,private_channel", "conversations.list types param")
+	cmd.Flags().StringVar(&types, "types", "public_channel,private_channel", "conversations.list types param (im = DMs, listed with the other person's user ID and name)")
 	return cmd
+}
+
+// nameDMs fills in the Name of DM conversations, which Slack leaves empty,
+// with the other person's name. It makes one users.list pass rather than a
+// users.info call per DM, and only when the listing contains DMs.
+func nameDMs(client *api.Client, hits []searchHit) error {
+	need := false
+	for _, h := range hits {
+		if h.User != "" && h.Name == "" {
+			need = true
+			break
+		}
+	}
+	if !need {
+		return nil
+	}
+	users, err := fetchUsers(client)
+	if err != nil {
+		return err
+	}
+	names := make(map[string]string, len(users))
+	for _, u := range users {
+		names[u.ID] = u.label()
+	}
+	for i := range hits {
+		if hits[i].User != "" && hits[i].Name == "" {
+			if n, ok := names[hits[i].User]; ok {
+				hits[i].Name = "@" + n
+			}
+		}
+	}
+	return nil
 }
 
 // channelListOpts captures the user-facing knobs of newChannelListCommand. It
@@ -778,6 +814,8 @@ func fetchChannelsWith(client *api.Client, opts channelListOpts) ([]searchHit, e
 				ID         string `json:"id"`
 				Name       string `json:"name"`
 				NumMembers int    `json:"num_members"`
+				IsIM       bool   `json:"is_im"`
+				User       string `json:"user"`
 			} `json:"channels"`
 			ResponseMetadata struct {
 				NextCursor string `json:"next_cursor"`
@@ -787,11 +825,16 @@ func fetchChannelsWith(client *api.Client, opts channelListOpts) ([]searchHit, e
 			return hits, err
 		}
 		for _, c := range resp.Channels {
-			hits = append(hits, searchHit{
+			hit := searchHit{
 				Name:  c.Name,
 				ID:    c.ID,
 				Extra: fmt.Sprintf("%d members", c.NumMembers),
-			})
+			}
+			if c.IsIM {
+				hit.User = c.User
+				hit.Extra = "DM with " + c.User
+			}
+			hits = append(hits, hit)
 			if opts.Limit > 0 && len(hits) >= opts.Limit {
 				return hits, nil
 			}

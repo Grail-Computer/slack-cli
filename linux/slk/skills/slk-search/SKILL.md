@@ -23,7 +23,7 @@ Search messages, channels, users
 | `slk search channels` | List/search channels (client-side filter) |
 | `slk search files` | Search files (requires a user token) |
 | `slk search messages` | Search messages (requires a user token) |
-| `slk search users` | List/search workspace users (client-side filter) |
+| `slk search users` | Find a person's user ID by name, handle or email (client-side filter) |
 
 ## slk search all
 
@@ -86,7 +86,7 @@ slk search messages [flags]
 
 ## slk search users
 
-List/search workspace users (client-side filter)
+Find a person's user ID by name, handle or email (client-side filter)
 
 **Slack API:** `users.list`
 
@@ -96,6 +96,8 @@ slk search users [flags]
 
 | Flag | Required | Default | Description |
 |------|----------|---------|-------------|
-| `--query` | — | — | filter users whose name/real_name contains this substring (case-insensitive) |
+| `--query` | — | — | find users whose handle, real name, display name or email contains every word (case-insensitive); best match first |
+
+**Tips:** Find workspace users by name. Every word in --query must appear in the handle, real name, display name or email (email needs users:read.email). Active people are listed first, exact name matches before partial ones; bots and deactivated accounts are kept but sorted last and flagged.
 
 

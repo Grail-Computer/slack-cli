@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/howar31/slk/internal/api"
+	"github.com/spf13/cobra"
 )
 
 func TestParseScheduledMessageID(t *testing.T) {
@@ -506,5 +507,63 @@ func TestMsgPermalink_Httptest(t *testing.T) {
 	}
 	if resp.Permalink != wantLink {
 		t.Errorf("permalink = %q, want %q", resp.Permalink, wantLink)
+	}
+}
+
+func TestParseSentMessage(t *testing.T) {
+	raw := []byte(`{"ok":true,"channel":"D0123456789","ts":"1700000000.000100",
+		"message":{"text":"hi","thread_ts":"1700000000.000001"}}`)
+	m := parseSentMessage(raw, "sent")
+	if m.Channel != "D0123456789" || m.TS != "1700000000.000100" || m.ThreadTS != "1700000000.000001" {
+		t.Fatalf("unexpected: %+v", m)
+	}
+	m.Permalink = "https://example.slack.com/archives/D0123456789/p1700000000000100"
+	got := m.Concise()
+	want := "sent 1700000000.000100 channel=D0123456789 thread=1700000000.000001 https://example.slack.com/archives/D0123456789/p1700000000000100"
+	if got != want {
+		t.Fatalf("concise = %q, want %q", got, want)
+	}
+}
+
+func TestEmitSent_ReportsChannelAndPermalink(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "chat.getPermalink") {
+			t.Errorf("unexpected call %s", r.URL.Path)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "permalink": "https://example.slack.com/p1"})
+	}))
+	defer srv.Close()
+	c := api.New("xoxp-test")
+	c.BaseURL = srv.URL
+	var buf bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&buf)
+	raw := []byte(`{"ok":true,"channel":"D0123456789","ts":"1700000000.000100"}`)
+	if err := emitSent(cmd, &GlobalFlags{Format: "json"}, c, raw, "sent"); err != nil {
+		t.Fatalf("emitSent: %v", err)
+	}
+	for _, s := range []string{`"channel": "D0123456789"`, `"ts": "1700000000.000100"`, `"permalink": "https://example.slack.com/p1"`} {
+		if !strings.Contains(buf.String(), s) {
+			t.Errorf("output %s missing %s", buf.String(), s)
+		}
+	}
+}
+
+func TestEmitSent_PermalinkFailureIsNotAnError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "channel_not_found"})
+	}))
+	defer srv.Close()
+	c := api.New("xoxp-test")
+	c.BaseURL = srv.URL
+	var buf bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&buf)
+	raw := []byte(`{"ok":true,"channel":"C0123456789","ts":"1700000000.000100"}`)
+	if err := emitSent(cmd, &GlobalFlags{}, c, raw, "sent"); err != nil {
+		t.Fatalf("emitSent should not fail after a successful send: %v", err)
+	}
+	if got := strings.TrimSpace(buf.String()); got != "sent 1700000000.000100 channel=C0123456789" {
+		t.Fatalf("got %q", got)
 	}
 }

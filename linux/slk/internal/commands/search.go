@@ -14,6 +14,8 @@ type searchHit struct {
 	Name  string `json:"name"`
 	ID    string `json:"id"`
 	Extra string `json:"extra,omitempty"`
+	// User is the other person's user ID on a DM (im) conversation.
+	User string `json:"user,omitempty"`
 }
 
 func (h searchHit) Concise() string {
@@ -162,7 +164,13 @@ func newSearchUsersCommand(g *GlobalFlags) *cobra.Command {
 	var query string
 	cmd := &cobra.Command{
 		Use:   "users",
-		Short: "List/search workspace users (client-side filter)",
+		Short: "Find a person's user ID by name, handle or email (client-side filter)",
+		Long: `Find workspace users by name. Every word in --query must appear in the
+handle, real name, display name or email (email needs users:read.email).
+Active people are listed first, exact name matches before partial ones;
+bots and deactivated accounts are kept but sorted last and flagged.
+
+The returned id can be passed straight to "msg send --channel" to DM that person.`,
 		Annotations: map[string]string{
 			"slackMethod": "users.list",
 			"userScopes":  "users:read",
@@ -179,21 +187,11 @@ func newSearchUsersCommand(g *GlobalFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if query != "" {
-				q := strings.ToLower(query)
-				filtered := hits[:0]
-				for _, h := range hits {
-					if strings.Contains(strings.ToLower(h.Name), q) ||
-						strings.Contains(strings.ToLower(h.Extra), q) {
-						filtered = append(filtered, h)
-					}
-				}
-				hits = filtered
-			}
+			hits = matchUsers(hits, query)
 			return output.Emit(cmd.OutOrStdout(), g.Format, hits)
 		},
 	}
-	cmd.Flags().StringVar(&query, "query", "", "filter users whose name/real_name contains this substring (case-insensitive)")
+	cmd.Flags().StringVar(&query, "query", "", "find users whose handle, real name, display name or email contains every word (case-insensitive); best match first")
 	return cmd
 }
 

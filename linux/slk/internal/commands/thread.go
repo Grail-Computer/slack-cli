@@ -112,8 +112,7 @@ func newThreadReplyCommand(g *GlobalFlags) *cobra.Command {
 				fmt.Fprintln(cmd.OutOrStdout(), string(raw))
 				return nil
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "replied")
-			return nil
+			return emitSent(cmd, g, client, raw, "replied")
 		},
 	}
 	cmd.Flags().StringVar(&channel, "channel", "", "channel ID")

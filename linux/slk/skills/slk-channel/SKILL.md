@@ -188,7 +188,7 @@ slk channel list [flags]
 |------|----------|---------|-------------|
 | `--cursor` | — | — | initial pagination cursor |
 | `--limit` | — | `0` | max channels to return (0 = no client-side cap) |
-| `--types` | — | `public_channel,private_channel` | conversations.list types param |
+| `--types` | — | `public_channel,private_channel` | conversations.list types param (im = DMs, listed with the other person's user ID and name) |
 
 ## slk channel mark
 

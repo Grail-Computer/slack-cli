@@ -242,7 +242,7 @@ slk msg send [flags]
 
 | Flag | Required | Default | Description |
 |------|----------|---------|-------------|
-| `--channel` | ✓ | — | channel ID or user ID |
+| `--channel` | ✓ | — | channel ID, or a user ID (U…) to DM that person |
 | `--reply-broadcast` | — | — | also broadcast a threaded reply to the channel (requires --thread) |
 | `--text` | — | — | message text |
 | `--text-file` | — | — | path to text file (use - for stdin) |

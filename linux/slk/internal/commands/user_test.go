@@ -332,7 +332,7 @@ func TestParseUserByEmail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if hit.ID != "U0123456789" || hit.Name != "alice" || hit.Extra != "Alice" {
+	if hit.ID != "U0123456789" || hit.Name != "alice" || hit.RealName != "Alice" {
 		t.Errorf("unexpected hit: %+v", hit)
 	}
 }
@@ -405,5 +405,83 @@ func TestParseUserChannels(t *testing.T) {
 	}
 	if hits[1].ID != "C0000000001" || hits[1].Name != "random" {
 		t.Errorf("unexpected second hit: %+v", hits[1])
+	}
+}
+
+func TestSlackUserHit_ProfileFields(t *testing.T) {
+	raw := []byte(`{"ok":true,"user":{"id":"U0123456789","name":"hello","real_name":"",
+		"tz":"Asia/Kolkata","profile":{"real_name":"Alice Smith","display_name":"ally",
+		"email":"alice@example.com","title":"Engineer"}}}`)
+	h, err := parseUserObject(raw)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	want := userHit{ID: "U0123456789", Name: "hello", RealName: "Alice Smith", DisplayName: "ally",
+		Email: "alice@example.com", Title: "Engineer", TZ: "Asia/Kolkata"}
+	if h != want {
+		t.Fatalf("got %+v, want %+v", h, want)
+	}
+	got := h.Concise()
+	for _, s := range []string{"Alice Smith (U0123456789)", "@hello", "display=ally", "<alice@example.com>", "Engineer"} {
+		if !strings.Contains(got, s) {
+			t.Errorf("concise %q missing %q", got, s)
+		}
+	}
+}
+
+func TestUserHit_JSONFieldNames(t *testing.T) {
+	b, _ := json.Marshal(userHit{ID: "U1", Name: "alice", RealName: "Alice", Deleted: true})
+	for _, s := range []string{`"id":"U1"`, `"name":"alice"`, `"real_name":"Alice"`, `"deleted":true`} {
+		if !strings.Contains(string(b), s) {
+			t.Errorf("json %s missing %s", b, s)
+		}
+	}
+	if strings.Contains(string(b), "extra") {
+		t.Errorf("user json should not use the generic extra field: %s", b)
+	}
+}
+
+func TestMatchUsers(t *testing.T) {
+	users := []userHit{
+		{ID: "U1", Name: "alice.old", RealName: "Alice Smith", Deleted: true},
+		{ID: "U2", Name: "alicebot", RealName: "Alice Bot", IsBot: true},
+		{ID: "U3", Name: "hello", RealName: "Alice Smith", Email: "alice@example.com"},
+		{ID: "U4", Name: "bob", RealName: "Bob Malice"},
+		{ID: "U5", Name: "carol", RealName: "", DisplayName: "Alice"},
+		{ID: "U6", Name: "dave", RealName: "Dave"},
+	}
+	ids := func(hs []userHit) string {
+		var s []string
+		for _, h := range hs {
+			s = append(s, h.ID)
+		}
+		return strings.Join(s, ",")
+	}
+	cases := []struct{ query, want string }{
+		// Exact matches (email local part, display name) first, then partial; inactive last.
+		{"alice", "U3,U5,U4,U1,U2"},
+		{"ALICE smith", "U3,U1"},
+		{"smith alice", "U3,U1"},
+		{"alice@example.com", "U3"},
+		{"hello", "U3"},
+		{"bob", "U4"},
+		{"zed", ""},
+		{"", "U1,U2,U3,U4,U5,U6"},
+	}
+	for _, c := range cases {
+		if got := ids(matchUsers(users, c.query)); got != c.want {
+			t.Errorf("matchUsers(%q) = %s, want %s", c.query, got, c.want)
+		}
+	}
+}
+
+func TestMatchUsers_FirstNameBeforePartial(t *testing.T) {
+	users := []userHit{
+		{ID: "U1", Name: "x1", RealName: "Bob Malice"},
+		{ID: "U2", Name: "x2", RealName: "Alice Smith"},
+	}
+	got := matchUsers(users, "alice")
+	if len(got) != 2 || got[0].ID != "U2" {
+		t.Fatalf("first-name match should rank first: %+v", got)
 	}
 }

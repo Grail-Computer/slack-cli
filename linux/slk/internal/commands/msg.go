@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/howar31/slk/internal/api"
 	"github.com/howar31/slk/internal/output"
 	"github.com/howar31/slk/internal/resolve"
 	"github.com/spf13/cobra"
@@ -192,15 +193,10 @@ func newMsgSendCommand(g *GlobalFlags) *cobra.Command {
 				fmt.Fprintln(cmd.OutOrStdout(), string(raw))
 				return nil
 			}
-			var resp struct {
-				TS string `json:"ts"`
-			}
-			_ = json.Unmarshal(raw, &resp)
-			fmt.Fprintf(cmd.OutOrStdout(), "sent %s\n", resp.TS)
-			return nil
+			return emitSent(cmd, g, client, raw, "sent")
 		},
 	}
-	cmd.Flags().StringVar(&channel, "channel", "", "channel ID or user ID")
+	cmd.Flags().StringVar(&channel, "channel", "", "channel ID, or a user ID (U…) to DM that person")
 	cmd.Flags().StringVar(&text, "text", "", "message text")
 	cmd.Flags().StringVar(&textFile, "text-file", "", "path to text file (use - for stdin)")
 	cmd.Flags().StringVar(&threadTS, "thread", "", "reply in this thread ts")
@@ -604,6 +600,60 @@ func newMsgScheduledCommand(g *GlobalFlags) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&channel, "channel", "", "filter by channel ID (optional)")
 	return cmd
+}
+
+// sentMessage is the result of posting a message. Channel is the resolved
+// conversation ID (a D… ID when a user ID was passed to send a DM), so the
+// message can be read back with "msg read --channel".
+type sentMessage struct {
+	Status    string `json:"status"`
+	Channel   string `json:"channel"`
+	TS        string `json:"ts"`
+	ThreadTS  string `json:"thread_ts,omitempty"`
+	Permalink string `json:"permalink,omitempty"`
+}
+
+func (m sentMessage) Concise() string {
+	s := fmt.Sprintf("%s %s channel=%s", m.Status, m.TS, m.Channel)
+	if m.ThreadTS != "" {
+		s += " thread=" + m.ThreadTS
+	}
+	if m.Permalink != "" {
+		s += " " + m.Permalink
+	}
+	return s
+}
+
+// parseSentMessage extracts the channel and timestamps from a
+// chat.postMessage response.
+func parseSentMessage(raw []byte, status string) sentMessage {
+	var resp struct {
+		Channel string `json:"channel"`
+		TS      string `json:"ts"`
+		Message struct {
+			ThreadTS string `json:"thread_ts"`
+		} `json:"message"`
+	}
+	_ = json.Unmarshal(raw, &resp)
+	return sentMessage{Status: status, Channel: resp.Channel, TS: resp.TS, ThreadTS: resp.Message.ThreadTS}
+}
+
+// emitSent reports a posted message with its channel and permalink. The
+// permalink lookup is best-effort: the message is already sent, so a failure
+// there must not turn into an error that invites a duplicate retry.
+func emitSent(cmd *cobra.Command, g *GlobalFlags, client *api.Client, raw []byte, status string) error {
+	m := parseSentMessage(raw, status)
+	if m.Channel != "" && m.TS != "" {
+		if praw, err := client.Call("chat.getPermalink", map[string]string{"channel": m.Channel, "message_ts": m.TS}, nil); err == nil {
+			var p struct {
+				Permalink string `json:"permalink"`
+			}
+			if json.Unmarshal(praw, &p) == nil {
+				m.Permalink = p.Permalink
+			}
+		}
+	}
+	return output.Emit(cmd.OutOrStdout(), g.Format, []sentMessage{m})
 }
 
 func newMsgPermalinkCommand(g *GlobalFlags) *cobra.Command {
