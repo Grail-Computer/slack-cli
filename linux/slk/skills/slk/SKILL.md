@@ -94,6 +94,30 @@ slk version [flags]
 
 **Tips:** Print the running slk version.
 
+## slk watch
+
+Block until a new message (optionally matching a pattern) arrives in a channel, DM or thread
+
+**Slack API:** `conversations.history`
+
+```bash
+slk watch [flags]
+```
+
+| Flag | Required | Default | Description |
+|------|----------|---------|-------------|
+| `--case-sensitive` | — | — | make --match case-sensitive |
+| `--channel` | ✓ | — | channel or DM ID, or a user ID (U…) for your existing DM with them |
+| `--from` | — | `[]` | only messages from this user ID (repeatable) |
+| `--include-self` | — | — | also count messages posted by this token's own user |
+| `--interval` | — | `30s` | poll interval (minimum 5s) |
+| `--match` | — | `[]` | regex the text must match (repeatable; any one matches) |
+| `--since` | — | `now` | only messages newer than this ts (default: when the watch starts) |
+| `--thread` | — | — | watch replies to this parent message ts instead of the channel |
+| `--timeout` | — | `0s` | give up after this long and exit 6 (0 = wait indefinitely) |
+
+**Tips:** Poll a channel, DM or thread and exit as soon as a new message arrives that passes the filters. Built for agents: run it as a background command and get woken up when it exits.
+
 ## Installation
 
 Requires the `slk` binary on `$PATH`. See the project README for install options.

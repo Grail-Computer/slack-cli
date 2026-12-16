@@ -22,6 +22,7 @@ func NewRootCommand(version string) *cobra.Command {
 		newAPICommand(g),
 		newAuthCommand(g),
 		newMsgCommand(g),
+		newWatchCommand(g),
 		newThreadCommand(g),
 		newSearchCommand(g),
 		newCanvasCommand(g),

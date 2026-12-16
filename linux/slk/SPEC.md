@@ -210,7 +210,8 @@ External dependencies are intentionally narrow:
   `_test.go` containing dry-run + flag-registration checks.
 - **Comments are English**. Test names use `Test<Subject>_<Behavior>`.
 - **Exit codes**: `0` ok · `1` other · `2` (currently unused; reserved
-  for Cobra usage errors) · `3` auth · `4` not found · `5` rate-limited.
+  for Cobra usage errors) · `3` auth · `4` not found · `5` rate-limited ·
+  `6` `watch` timed out without a match.
   Mappings live in `internal/api/errors.go::ExitCodeFor`.
 - **Resolver default**: `--no-resolve` short-circuits to `nil` so user
   ID rendering is opt-out, not opt-in.

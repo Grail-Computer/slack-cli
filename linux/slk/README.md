@@ -584,6 +584,7 @@ slk api canvases.sections.lookup \
 | `3` | Auth error (`invalid_auth`, `token_expired`, `not_authed`, missing profile). |
 | `4` | Not found (`channel_not_found`, `user_not_found`, `message_not_found`, …). |
 | `5` | Rate limited after the retry budget was exhausted. |
+| `6` | `watch` reached `--timeout` without a matching message. |
 
 ## Bot mode
 

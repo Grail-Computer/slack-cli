@@ -23,7 +23,7 @@ goreleaser release --snapshot --clean       # local dry-run only
 - One file per command group under `internal/commands/`, paired `_test.go` with dry-run + flag-registration checks.
 - Response-parsing helpers (`parseListCreateID`, `messageDisplay`, `injectRowID`, `fetchChannelsWith`, …) live alongside the command and are unit-tested via `httptest.NewServer` against `api.Client` with `BaseURL` overridden.
 - Write verbs MUST honor `--raw` (return raw Slack JSON when set) and `--dry-run` (print the about-to-fire call and return without hitting the API).
-- Exit codes: `0` ok · `3` auth · `4` not found · `5` rate-limited · `1` other. Mappings in `internal/api/errors.go`.
+- Exit codes: `0` ok · `3` auth · `4` not found · `5` rate-limited · `6` watch timeout · `1` other. Mappings in `internal/api/errors.go`.
 
 ## Workflow rules
 - Test fixtures and example identifiers use the scrubbed convention: `Alice` / `Bob` / `C0123456789` / `U0123456789` / `F01234567`. Do NOT introduce real names or real channel/user IDs into committed code or docs.
