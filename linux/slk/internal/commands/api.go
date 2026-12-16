@@ -28,7 +28,7 @@ func newAPICommand(g *GlobalFlags) *cobra.Command {
 			}
 			// Keep generic message API calls consistent with dedicated send
 			// commands. The helper is idempotent for already marked text.
-			if method == "chat.postMessage" || method == "chat.scheduleMessage" || method == "chat.postEphemeral" {
+			if !g.NoAgentFooter && (method == "chat.postMessage" || method == "chat.scheduleMessage" || method == "chat.postEphemeral") {
 				if message, ok := params["text"]; ok {
 					params["text"] = withAgentFooter(message)
 				}

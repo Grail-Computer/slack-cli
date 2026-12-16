@@ -27,6 +27,7 @@ PREREQUISITE for every `slk-<group>` skill. Covers discovery, global flags, and 
 | `--as` | — | identity user\|bot: on a command, assert the active token's scope; on 'auth login', which token to mint (default user) |
 | `--dry-run` | — | validate without calling the API |
 | `--format` | `concise` | output format: concise\|json\|jsonl\|table |
+| `--no-agent-footer` | — | do not append the "Sent by Agent" footer to message text (only when the user asks) |
 | `--no-resolve` | — | do not resolve IDs to names |
 | `--profile` | — | config profile to use |
 | `--raw` | — | return raw Slack API response |

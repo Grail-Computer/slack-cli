@@ -95,7 +95,7 @@ func newThreadReplyCommand(g *GlobalFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			params := map[string]string{"channel": channel, "thread_ts": thread, "text": withAgentFooter(content)}
+			params := map[string]string{"channel": channel, "thread_ts": thread, "text": g.footer(content)}
 			if g.DryRun {
 				fmt.Fprintf(cmd.OutOrStdout(), "[dry-run] chat.postMessage %v\n", params)
 				return nil

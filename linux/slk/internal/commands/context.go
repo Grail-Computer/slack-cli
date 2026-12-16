@@ -10,6 +10,8 @@ type GlobalFlags struct {
 	Raw       bool
 	DryRun    bool
 	NoResolve bool
+	// NoAgentFooter skips the "_Sent by Agent_" footer on outgoing text.
+	NoAgentFooter bool
 }
 
 // bindGlobalFlags registers persistent flags on cmd, writing into g.
@@ -21,4 +23,5 @@ func bindGlobalFlags(cmd *cobra.Command, g *GlobalFlags) {
 	pf.BoolVar(&g.Raw, "raw", false, "return raw Slack API response")
 	pf.BoolVar(&g.DryRun, "dry-run", false, "validate without calling the API")
 	pf.BoolVar(&g.NoResolve, "no-resolve", false, "do not resolve IDs to names")
+	pf.BoolVar(&g.NoAgentFooter, "no-agent-footer", false, "do not append the \"Sent by Agent\" footer to message text (only when the user asks)")
 }

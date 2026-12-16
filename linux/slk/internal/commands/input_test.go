@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -70,5 +71,43 @@ func TestWithAgentFooter(t *testing.T) {
 	}
 	if got := withAgentFooter("hello\n\n_Sent by Agent_\n"); got != "hello\n\n_Sent by Agent_\n" {
 		t.Fatalf("footer duplicated or whitespace changed: %q", got)
+	}
+}
+
+// TestAgentFooter_AllWriteCommands runs every command that sends or edits
+// message text in dry-run mode and checks the footer is added by default and
+// left off with --no-agent-footer.
+func TestAgentFooter_AllWriteCommands(t *testing.T) {
+	cases := [][]string{
+		{"msg", "send", "--channel", "C0123456789", "--text", "hello"},
+		{"msg", "update", "--channel", "C0123456789", "--ts", "1700000000.000100", "--text", "hello"},
+		{"msg", "schedule", "--channel", "C0123456789", "--at", "1900000000", "--text", "hello"},
+		{"msg", "ephemeral", "--channel", "C0123456789", "--user", "U0123456789", "--text", "hello"},
+		{"msg", "draft", "--channel", "C0123456789", "--text", "hello"},
+		{"thread", "reply", "--channel", "C0123456789", "--thread", "1700000000.000100", "--text", "hello"},
+		{"api", "chat.postMessage", "--params", `{"channel":"C0123456789","text":"hello"}`},
+	}
+	for _, args := range cases {
+		for _, optOut := range []bool{false, true} {
+			full := append([]string{"--dry-run"}, args...)
+			if optOut {
+				full = append(full, "--no-agent-footer")
+			}
+			var buf bytes.Buffer
+			root := NewRootCommand("test")
+			root.SetOut(&buf)
+			root.SetErr(&buf)
+			root.SetArgs(full)
+			if err := root.Execute(); err != nil {
+				t.Fatalf("%v: %v (%s)", full, err, buf.String())
+			}
+			has := strings.Contains(buf.String(), "Sent by Agent")
+			if has == optOut {
+				t.Errorf("%v: footer present=%v, want %v; output %q", full, has, !optOut, buf.String())
+			}
+			if !strings.Contains(buf.String(), "hello") {
+				t.Errorf("%v: text missing from dry-run output %q", full, buf.String())
+			}
+		}
 	}
 }

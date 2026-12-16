@@ -19,6 +19,16 @@ func withAgentFooter(text string) string {
 	return trimmed + "\n\n" + agentFooter
 }
 
+// footer applies the agent footer to outgoing message text unless the
+// caller opted out with --no-agent-footer. Every command that sends or edits
+// message text must route it through here.
+func (g *GlobalFlags) footer(text string) string {
+	if g != nil && g.NoAgentFooter {
+		return text
+	}
+	return withAgentFooter(text)
+}
+
 // readContent resolves the user-supplied content from either an inline string
 // flag (e.g. --markdown) or a file path flag (e.g. --markdown-file). Exactly
 // one must be set. A filePath of "-" reads from stdin.

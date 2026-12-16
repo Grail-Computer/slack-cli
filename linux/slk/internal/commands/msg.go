@@ -170,7 +170,7 @@ func newMsgSendCommand(g *GlobalFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			params := map[string]string{"channel": channel, "text": withAgentFooter(content)}
+			params := map[string]string{"channel": channel, "text": g.footer(content)}
 			if threadTS != "" {
 				params["thread_ts"] = threadTS
 			}
@@ -270,7 +270,7 @@ func newMsgUpdateCommand(g *GlobalFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			params := map[string]string{"channel": channel, "ts": ts, "text": withAgentFooter(content)}
+			params := map[string]string{"channel": channel, "ts": ts, "text": g.footer(content)}
 			if g.DryRun {
 				fmt.Fprintf(cmd.OutOrStdout(), "[dry-run] chat.update %v\n", params)
 				return nil
@@ -400,7 +400,7 @@ func newMsgScheduleCommand(g *GlobalFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			params := map[string]string{"channel": channel, "text": withAgentFooter(content), "post_at": at}
+			params := map[string]string{"channel": channel, "text": g.footer(content), "post_at": at}
 			if thread != "" {
 				params["thread_ts"] = thread
 			}
@@ -715,7 +715,7 @@ func newMsgEphemeralCommand(g *GlobalFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			params := map[string]string{"channel": channel, "user": user, "text": withAgentFooter(content)}
+			params := map[string]string{"channel": channel, "user": user, "text": g.footer(content)}
 			if g.DryRun {
 				fmt.Fprintf(cmd.OutOrStdout(), "[dry-run] chat.postEphemeral %v\n", params)
 				return nil
@@ -940,7 +940,7 @@ func newMsgDraftCommand(g *GlobalFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			content = withAgentFooter(content)
+			content = g.footer(content)
 			if g.DryRun {
 				fmt.Fprintf(cmd.OutOrStdout(), "[dry-run] drafts.create channel_id=%s thread=%s text=%q\n", channel, thread, content)
 				return nil
