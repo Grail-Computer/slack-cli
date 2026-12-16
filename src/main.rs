@@ -1,12 +1,23 @@
 mod auth;
+mod people;
 mod slack;
+mod watch;
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use serde_json::{json, Value};
 use slack::Slack;
-use std::{fs, io::Write, path::PathBuf};
+use std::{fs, io::Write, path::PathBuf, time::Duration};
 
 const AGENT_FOOTER: &str = "_Sent by Agent_";
+
+/// Appends the agent footer unless the caller opted out with --no-agent-footer.
+fn footer(text: String, skip: bool) -> String {
+    if skip {
+        text
+    } else {
+        agent_message(text)
+    }
+}
 
 fn agent_message(text: String) -> String {
     if text.trim_end().ends_with(AGENT_FOOTER) {
@@ -34,6 +45,9 @@ struct Cli {
     /// Compatibility flag: output is always JSON
     #[arg(long, global = true, hide = true)]
     no_emoji: bool,
+    /// Do not append the "Sent by Agent" footer to message text (only when the user asks)
+    #[arg(long, global = true)]
+    no_agent_footer: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -52,9 +66,14 @@ enum Command {
     /// List existing direct messages
     #[command(alias = "dm")]
     Dms,
-    /// List workspace users
+    /// List workspace users, or find people with --query
     #[command(alias = "u")]
-    Users,
+    Users {
+        /// Find people whose handle, real name, display name or email contains every word;
+        /// returns compact results, likeliest active person first
+        #[arg(long)]
+        query: Option<String>,
+    },
     /// Read channel or DM history, newest first
     #[command(alias = "r")]
     Read {
@@ -145,6 +164,36 @@ enum Command {
     },
     /// List active drafts
     Drafts,
+    /// Wait until a new message arrives in a channel, DM or thread, then print it.
+    /// Exits 0 on a match and 6 on --timeout. Run it in the background to be woken.
+    Watch {
+        /// Channel ID or name, DM ID, or a user (ID or exact name) for your existing DM
+        channel: String,
+        /// Watch replies to this parent message ts instead of the channel
+        #[arg(long)]
+        thread: Option<String>,
+        /// Only messages newer than this ts; default is when the watch starts
+        #[arg(long, default_value = "now")]
+        since: String,
+        /// Regex the text must match (repeatable; any one matches; case-insensitive)
+        #[arg(long = "match")]
+        patterns: Vec<String>,
+        /// Make --match case-sensitive
+        #[arg(long)]
+        case_sensitive: bool,
+        /// Only messages from this user ID (repeatable)
+        #[arg(long)]
+        from: Vec<String>,
+        /// Also count messages posted by your own account
+        #[arg(long)]
+        include_self: bool,
+        /// Poll interval, minimum 5s
+        #[arg(long, default_value = "30s", value_parser = watch::duration)]
+        interval: Duration,
+        /// Give up after this long and exit 6; 0 waits indefinitely
+        #[arg(long, default_value = "0", value_parser = watch::duration)]
+        timeout: Duration,
+    },
     /// Call a Slack API method; params must be a JSON object. Can mutate Slack.
     Api {
         method: String,
@@ -213,16 +262,59 @@ fn draft_params(channel: String, thread: Option<String>, message: String) -> Val
 }
 fn run(cli: Cli) -> Result<Value> {
     // Validate local files and arguments before touching Keychain or the network.
+    let skip_footer = cli.no_agent_footer;
     let prepared_text = match &cli.command {
         Command::Send {
             message, text_file, ..
-        } => Some(agent_message(text(message.clone(), text_file.clone())?)),
+        } => Some(footer(
+            text(message.clone(), text_file.clone())?,
+            skip_footer,
+        )),
         Command::Upload {
             caption,
             caption_file,
             ..
-        } if caption.is_some() || caption_file.is_some() => {
-            Some(agent_message(text(caption.clone(), caption_file.clone())?))
+        } if caption.is_some() || caption_file.is_some() => Some(footer(
+            text(caption.clone(), caption_file.clone())?,
+            skip_footer,
+        )),
+        _ => None,
+    };
+    let watch_spec = match &cli.command {
+        Command::Watch {
+            thread,
+            since,
+            patterns,
+            case_sensitive,
+            from,
+            interval,
+            timeout,
+            ..
+        } => {
+            if *interval < Duration::from_secs(5) {
+                bail!("--interval must be at least 5s");
+            }
+            let since = if since == "now" {
+                watch::now_ts()
+            } else if watch::parse_ts(since).is_some() {
+                since.clone()
+            } else {
+                bail!("--since must be a Slack ts like 1700000000.000100 or \"now\"");
+            };
+            if thread
+                .as_deref()
+                .is_some_and(|t| watch::parse_ts(t).is_none())
+            {
+                bail!("--thread must be a Slack ts");
+            }
+            Some(watch::Spec {
+                since,
+                patterns: watch::patterns(patterns, *case_sensitive)?,
+                from: from.clone(),
+                self_id: None,
+                interval: *interval,
+                timeout: *timeout,
+            })
         }
         _ => None,
     };
@@ -261,7 +353,27 @@ fn run(cli: Cli) -> Result<Value> {
         Command::Auth{..}=>s.api("auth.test",json!({})),
         Command::Channels=>s.list("conversations.list",json!({"types":"public_channel,private_channel","exclude_archived":true}),"channels",100_000),
         Command::Dms=>s.list("conversations.list",json!({"types":"im,mpim","exclude_archived":true}),"channels",100_000),
-        Command::Users=>s.list("users.list",json!({}),"members",100_000),
+        Command::Users{query:None}=>s.list("users.list",json!({}),"members",100_000),
+        Command::Users{query:Some(q)}=>{
+            let all=s.list("users.list",json!({}),"members",100_000)?;
+            let users=people::search(all["members"].as_array().context("Missing members")?,&q);
+            Ok(json!({"ok":true,"users":users}))
+        },
+        Command::Watch{channel,thread,include_self,..}=>{
+            let mut spec=watch_spec.unwrap();
+            let ch=s.resolve(&channel,false)?;
+            if !include_self{spec.self_id=s.api("auth.test",json!({}))?["user_id"].as_str().map(str::to_string);}
+            let (method,mut p)=match &thread{
+                Some(t)=>("conversations.replies",json!({"channel":ch,"ts":t,"oldest":spec.since})),
+                None=>("conversations.history",json!({"channel":ch,"oldest":spec.since})),
+            };
+            p["inclusive"]=json!(false);
+            let limit=if spec.timeout.is_zero(){"none".to_string()}else{format!("{}s",spec.timeout.as_secs())};
+            eprintln!("slk watch: watching {ch}{} for messages after {} (every {}s, timeout {limit})",thread.as_deref().map(|t|format!(" thread {t}")).unwrap_or_default(),spec.since,spec.interval.as_secs());
+            let start=std::time::Instant::now();
+            let messages=watch::run(&spec,||Ok(s.list(method,p.clone(),"messages",1000)?["messages"].as_array().cloned().unwrap_or_default()),||start.elapsed(),std::thread::sleep,|l|eprintln!("{l}"))?;
+            Ok(json!({"ok":true,"channel":ch,"thread_ts":thread,"since":spec.since,"messages":messages}))
+        },
         Command::Read{channel,count,threads,..}=>{
             let ch=s.resolve(&channel,false)?;let mut p=params.unwrap();p["channel"]=json!(ch);
             let mut data=s.list("conversations.history",p,"messages",count)?;
@@ -269,7 +381,13 @@ fn run(cli: Cli) -> Result<Value> {
             Ok(data)
         },
         Command::Thread{channel,ts,count,cursor}=>{let mut p=json!({"channel":s.resolve(&channel,false)?,"ts":ts});if let Some(c)=cursor{p["cursor"]=json!(c);}s.list("conversations.replies",p,"messages",count)},
-        Command::Send{channel,thread,..}=>{let mut p=json!({"channel":s.resolve(&channel,true)?,"text":prepared_text.unwrap()});if let Some(t)=thread{p["thread_ts"]=json!(t);}s.api("chat.postMessage",p)},
+        Command::Send{channel,thread,..}=>{
+            let mut p=json!({"channel":s.resolve(&channel,true)?,"text":prepared_text.unwrap()});if let Some(t)=thread{p["thread_ts"]=json!(t);}
+            let mut sent=s.api("chat.postMessage",p)?;
+            // Best-effort: the message is already posted, so a failed lookup must not look like a failed send.
+            if let Ok(link)=s.api("chat.getPermalink",json!({"channel":sent["channel"],"message_ts":sent["ts"]})){sent["permalink"]=link["permalink"].clone();}
+            Ok(sent)
+        },
         Command::Upload{channel,file,thread,..}=>s.upload(&s.resolve(&channel,true)?,&file,prepared_text,thread),
         Command::Search{query,count,page}=>{if count>100{bail!("Slack search supports at most 100 results per page; use --page");}s.api("search.messages",json!({"query":query,"count":count,"page":page,"sort":"timestamp","sort_dir":"desc"}))},
         Command::React{channel,ts,emoji}=>s.api("reactions.add",json!({"channel":s.resolve(&channel,false)?,"timestamp":ts,"name":emoji.trim_matches(':')})),
@@ -298,7 +416,7 @@ fn run(cli: Cli) -> Result<Value> {
         },
         Command::Api{method,..}=>{
             let mut p=params.unwrap_or(json!({}));
-            if method == "chat.postMessage" {
+            if method == "chat.postMessage" && !skip_footer {
                 if let Some(message) = p["text"].as_str() {
                     p["text"] = json!(agent_message(message.to_string()));
                 }
@@ -318,7 +436,12 @@ fn main() {
         }
         Err(e) => {
             eprintln!("{}", json!({"ok":false,"error":format!("{e:#}")}));
-            std::process::exit(1);
+            let code = if e.downcast_ref::<watch::Timeout>().is_some() {
+                watch::EXIT_TIMEOUT
+            } else {
+                1
+            };
+            std::process::exit(code);
         }
     }
 }
@@ -376,6 +499,73 @@ mod tests {
             agent_message("hello\n\n_Sent by Agent_".into()),
             "hello\n\n_Sent by Agent_"
         );
+    }
+    #[test]
+    fn no_agent_footer_is_global_and_skips_the_footer() {
+        for args in [
+            vec!["slk", "--no-agent-footer", "send", "C12345678", "hi"],
+            vec!["slk", "send", "C12345678", "hi", "--no-agent-footer"],
+            vec!["slk", "upload", "C12345678", "a.png", "--no-agent-footer"],
+            vec!["slk", "api", "chat.postMessage", "--no-agent-footer"],
+        ] {
+            assert!(
+                Cli::try_parse_from(&args).unwrap().no_agent_footer,
+                "{args:?}"
+            );
+        }
+        assert!(
+            !Cli::try_parse_from(["slk", "send", "C12345678", "hi"])
+                .unwrap()
+                .no_agent_footer
+        );
+        assert_eq!(footer("hello".into(), true), "hello");
+        assert_eq!(footer("hello".into(), false), "hello\n\n_Sent by Agent_");
+    }
+    #[test]
+    fn watch_and_user_query_arguments() {
+        let c = Cli::try_parse_from([
+            "slk",
+            "watch",
+            "C12345678",
+            "--thread",
+            "1.0",
+            "--match",
+            "done",
+            "--match",
+            "shipped",
+            "--from",
+            "U1",
+            "--timeout",
+            "110m",
+        ])
+        .unwrap();
+        assert!(
+            matches!(c.command, Command::Watch { ref channel, ref thread, ref since, ref patterns, ref from, include_self: false, interval, timeout, .. }
+            if channel == "C12345678" && thread.as_deref() == Some("1.0") && since == "now"
+            && patterns.len() == 2 && from == &["U1".to_string()]
+            && interval == Duration::from_secs(30) && timeout == Duration::from_secs(6600))
+        );
+        assert!(Cli::try_parse_from(["slk", "watch", "C12345678", "--timeout", "soon"]).is_err());
+        let u = Cli::try_parse_from(["slk", "u", "--query", "alice smith"]).unwrap();
+        assert!(matches!(u.command, Command::Users { query: Some(ref q) } if q == "alice smith"));
+        assert!(matches!(
+            Cli::try_parse_from(["slk", "users"]).unwrap().command,
+            Command::Users { query: None }
+        ));
+    }
+    #[test]
+    fn watch_rejects_bad_arguments_before_authenticating() {
+        // run() validates these before Slack::new touches Keychain or the network.
+        for (args, expected) in [
+            (vec!["--interval", "1s"], "--interval must be at least 5s"),
+            (vec!["--since", "yesterday"], "--since must be a Slack ts"),
+            (vec!["--thread", "abc"], "--thread must be a Slack ts"),
+            (vec!["--match", "("], "--match \"(\""),
+        ] {
+            let full = [vec!["slk", "watch", "C12345678"], args].concat();
+            let err = run(Cli::try_parse_from(&full).unwrap()).unwrap_err();
+            assert!(format!("{err:#}").contains(expected), "{full:?}: {err:#}");
+        }
     }
     #[test]
     fn inline_escaped_newlines_become_real_newlines() {

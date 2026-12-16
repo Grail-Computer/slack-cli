@@ -28,9 +28,15 @@ v0.8.1). Commit and push Linux changes to that branch; do not merge it into
 `main` or port Linux code into the Rust sources.
 
 Every command that sends or edits message text must pass it through
-`withAgentFooter` in `linux/slk/internal/commands/input.go`, as `msg.go`,
+`GlobalFlags.footer` in `linux/slk/internal/commands/input.go`, as `msg.go`,
 `thread.go` and `api.go` do, so Linux messages carry the same `_Sent by Agent_`
-footer as macOS. Cover new call sites in the package tests.
+footer as macOS and honor `--no-agent-footer` the same way. In the Rust CLI the
+equivalent is `footer(text, cli.no_agent_footer)` in `src/main.rs`. Cover new
+call sites in the tests.
+
+Keep agent-facing features equivalent on both CLIs (person lookup, `watch`,
+`--no-agent-footer`), implemented natively in each; when adding one to either,
+add it to the other and to both skills.
 
 Run `go test ./...` and `go build -trimpath -ldflags='-s -w' -o slk ./cmd/slk`
 from `linux/slk` (Go 1.25+). The Linux CLI uses a Slack OAuth token stored with

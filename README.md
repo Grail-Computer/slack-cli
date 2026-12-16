@@ -96,6 +96,7 @@ contain private conversations, so protect redirected files accordingly.
 slk channels
 slk dms
 slk users
+slk users --query 'alice smith'
 slk read general 20
 slk read @alex 100 --threads
 slk read general 100 --from 2026-01-01 --to 2026-02-01
@@ -110,8 +111,13 @@ slk saved 20
 slk saved 20 --all
 ```
 
-Channels accept a name, `#name`, or exact channel ID. DMs accept `@username` or a
-user ID. Ambiguous names fail; use an exact ID. A read command never creates a
+Channels accept a name, `#name`, or exact channel ID. DMs accept `@username`, a
+user ID, or a person's exact real name, display name or email. Deactivated
+accounts and bots never match a name; a name shared by several people fails and
+lists them, so use the exact ID. `users --query` finds people whose handle, real
+name, display name or email contains every word, likeliest active person first,
+with compact `id`, `name` (the Slack handle), `real_name`, `display_name`,
+`email`, `title`, `tz` and `deleted`/`is_bot` fields. A read command never creates a
 new DM. `read` returns newest first; `thread` returns oldest first, including the
 parent. Date boundaries use UTC: `--from` is inclusive and `--to` exclusive.
 Search queries containing spaces must be quoted; search supports up to 100
@@ -132,6 +138,9 @@ Messages sent through the CLI automatically end with the italicized footer
 `Sent by Agent`, so agent/automation messages are visually distinguishable from
 messages typed manually. The footer is also added to upload captions and direct
 `chat.postMessage` calls made through `slk api`; it is not added to drafts.
+Pass the global `--no-agent-footer` flag to leave it off for one command, for
+example when the user asks for a message without it. `send` output includes the
+`channel` (a `D…` ID for a DM), `ts`, and a `permalink` for reading it back.
 Inline `\\n` sequences are converted to real line breaks, while text supplied
 with `--text-file` or `--caption-file` keeps its contents unchanged.
 
@@ -147,6 +156,32 @@ Text files preserve real newlines. `--thread` keeps replies and attachments in
 the intended thread. After posting, read the thread back and verify the message
 or attachment ID; Slack may normalize links in the returned text. Inspect a
 successful or uncertain response before retrying.
+
+## Wait for replies
+
+`slk watch` blocks until a new message arrives that passes its filters, prints
+it as JSON, and exits 0. Agents run it as a background command and are woken
+when it exits, as they do for CI checks.
+
+```sh
+# Replies to a message you sent: pass its ts as --thread and --since.
+slk watch CHANNEL_ID --thread 1700000000.000100 --since 1700000000.000100 --timeout 110m
+# New messages in a DM or channel, optionally matching a pattern or sender:
+slk watch @alex --since 1700000000.000100 --timeout 110m
+slk watch general --match 'deploy(ed)? (done|failed)' --from U0123456789
+```
+
+It watches a channel's top-level messages, or a thread's replies with
+`--thread`; a person watches your existing DM with them and never opens one.
+Only messages newer than `--since` count (default: when the watch starts), so
+pass the ts of the message you are waiting on. Your own messages are ignored
+unless `--include-self`; joins and topic changes never count. `--match` is a
+repeatable, case-insensitive regex (`--case-sensitive` to change that) and
+`--from` a repeatable user ID. It polls every `--interval` (default `30s`,
+minimum `5s`). On `--timeout` (`30s`, `10m`, `2h`; default none) it exits 6;
+rerun with the same `--since`. Network errors and rate limits are retried; other
+errors exit 1. To keep watching after a match, rerun with `--since` set to the
+last returned `ts`.
 
 ## Drafts
 
@@ -243,7 +278,9 @@ Slack Desktop and the macOS Keychain. Linux is served by a separate Go CLI kept
 on the [`linux-agent-footer`](https://github.com/Grail-Computer/slack-cli/tree/linux-agent-footer)
 branch under `linux/slk`. It is based on [howar31/slk](https://github.com/howar31/slk)
 v0.8.1, authenticates with its own Slack OAuth token instead of Slack Desktop,
-and appends the same `Sent by Agent` footer to outgoing messages.
+and appends the same `Sent by Agent` footer to outgoing messages. It offers the
+same agent features as this CLI with its own syntax: `search users --query`,
+`watch --channel …`, and the global `--no-agent-footer` flag.
 
 ```sh
 git switch linux-agent-footer

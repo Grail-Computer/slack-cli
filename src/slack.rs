@@ -1,4 +1,5 @@
 use crate::auth::{self, Credentials};
+use crate::people;
 use anyhow::{bail, Context, Result};
 use reqwest::blocking::Client;
 use serde_json::{json, Value};
@@ -260,23 +261,17 @@ impl Slack {
         } else {
             let users = self.list("users.list", json!({}), "members", 100_000)?;
             let query = name.trim_start_matches('@');
-            let matches: Vec<_> = users["members"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|u| {
-                    [
-                        u["name"].as_str(),
-                        u["real_name"].as_str(),
-                        u["profile"]["display_name"].as_str(),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .any(|s| s.eq_ignore_ascii_case(query))
-                })
-                .collect();
-            if matches.len() != 1 {
-                bail!("No unique channel/user match for {name}; use an exact ID");
+            // Exact handle, real name, display name or email of an active person;
+            // deactivated accounts and bots never match a name.
+            let matches = people::exact(users["members"].as_array().unwrap(), query);
+            if matches.is_empty() {
+                bail!("No channel or active user named {name}; find the person with `slk users --query` and use their ID");
+            }
+            if matches.len() > 1 {
+                bail!(
+                    "{name} matches several people: {}; use an exact ID",
+                    people::describe(&matches)
+                );
             }
             matches[0]["id"]
                 .as_str()
