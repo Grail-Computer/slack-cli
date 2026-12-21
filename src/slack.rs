@@ -27,7 +27,9 @@ pub fn form(params: &Value) -> Vec<(String, String)> {
         })
         .collect()
 }
-fn validate_download_url(url: &str) -> Result<()> {
+const MAX_DOWNLOAD_REDIRECTS: usize = 5;
+
+fn validate_download_url(url: &str) -> Result<reqwest::Url> {
     let parsed = reqwest::Url::parse(url).map_err(|_| anyhow::anyhow!("Invalid download URL"))?;
     if parsed.scheme() != "https"
         || parsed.host_str() != Some("files.slack.com")
@@ -37,7 +39,53 @@ fn validate_download_url(url: &str) -> Result<()> {
     {
         bail!("Unexpected download host");
     }
-    Ok(())
+    Ok(parsed)
+}
+
+fn validate_redirect_url(current: &reqwest::Url, location: &str) -> Result<(reqwest::Url, bool)> {
+    let next = current
+        .join(location)
+        .map_err(|_| anyhow::anyhow!("Invalid download redirect URL"))?;
+    let host = next
+        .host_str()
+        .ok_or_else(|| anyhow::anyhow!("Missing download redirect host"))?;
+    if next.scheme() != "https"
+        || !next.username().is_empty()
+        || next.password().is_some()
+        || next.port_or_known_default() != Some(443)
+    {
+        bail!("Unexpected download redirect scheme or port ({host})");
+    }
+    let same_credential_host = host == "files.slack.com";
+    let is_trusted_cdn_host = host == "files-origin.slack.com"
+        || host.ends_with(".slack-edge.com")
+        || host.ends_with(".s3.amazonaws.com")
+        || (host.contains(".s3.") && host.ends_with(".amazonaws.com"))
+        || host.ends_with(".cloudfront.net");
+    if !same_credential_host && !is_trusted_cdn_host {
+        if host.ends_with(".slack.com") && matches!(next.path(), "/" | "/sign_in") {
+            bail!(
+                "Slack download redirected to workspace sign-in ({host}); this file type may not support direct download"
+            );
+        }
+        bail!("Unexpected download redirect ({host}{})", next.path());
+    }
+    Ok((next, same_credential_host))
+}
+
+fn expected_download_size(response_content_length: Option<u64>, file_info: &Value) -> Option<u64> {
+    // Prefer the HTTP Content-Length header on the response we actually
+    // received (Slack may serve re-encoded media or rendered canvases whose
+    // byte count differs from files.info's recorded size). Only fall back to
+    // files.info's size for non-dynamic files when Content-Length is absent.
+    if let Some(len) = response_content_length {
+        return Some(len);
+    }
+    let filetype = file_info["filetype"].as_str().unwrap_or("");
+    if matches!(filetype, "quip" | "canvas" | "space") {
+        return None;
+    }
+    file_info["size"].as_u64()
 }
 
 fn save_download(
@@ -53,13 +101,19 @@ fn save_download(
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("unknown")
+        .to_owned();
     // Tempfiles have owner-only permissions. Persist only complete downloads,
     // without replacing existing files (including symlinks).
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
     let bytes = std::io::copy(&mut response, &mut file)
         .map_err(|_| anyhow::anyhow!("Slack download body read failed"))?;
-    if expected.is_some_and(|size| bytes != size) {
-        bail!("Download size mismatch");
+    if let Some(size) = expected.filter(|size| bytes != *size) {
+        bail!("Download size mismatch: received {bytes} bytes ({content_type}), expected {size}");
     }
     file.flush()?;
     file.as_file().sync_all()?;
@@ -69,24 +123,52 @@ fn save_download(
 }
 
 impl Slack {
+    fn fetch_download(&self, url: &str) -> Result<reqwest::blocking::Response> {
+        let mut current = validate_download_url(url)?;
+        let mut send_creds = true;
+        for _ in 0..=MAX_DOWNLOAD_REDIRECTS {
+            let mut req = self.client.get(current.as_str());
+            if send_creds {
+                req = req
+                    .bearer_auth(&self.creds.token)
+                    .header("Cookie", format!("d={}", self.creds.cookie));
+            }
+            let response = req
+                .send()
+                .map_err(|_| anyhow::anyhow!("Slack download network error"))?;
+            if response.status().is_redirection() {
+                let location = response
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .context("Slack download redirect missing Location header")?;
+                let (next, allow_creds) = validate_redirect_url(&current, location)?;
+                current = next;
+                send_creds = send_creds && allow_creds;
+                continue;
+            }
+            return Ok(response);
+        }
+        bail!("Slack download exceeded redirect limit")
+    }
+
     pub fn download(&self, file_id: &str, output: &Path) -> Result<Value> {
         if output.try_exists()? {
             bail!("Output already exists; choose a new path");
         }
         let info = self.api("files.info", json!({"file":file_id}))?;
-        let url = info["file"]["url_private_download"]
-            .as_str()
-            .or_else(|| info["file"]["url_private"].as_str())
-            .context("No download URL")?;
-        validate_download_url(url)?;
-        let response = self
-            .client
-            .get(url)
-            .bearer_auth(&self.creds.token)
-            .header("Cookie", format!("d={}", self.creds.cookie))
-            .send()
-            .map_err(|_| anyhow::anyhow!("Slack download network error"))?;
-        let bytes = save_download(response, output, info["file"]["size"].as_u64())?;
+        let primary = info["file"]["url_private_download"].as_str();
+        let fallback = info["file"]["url_private"].as_str();
+        let response = match (primary, fallback) {
+            (Some(u), Some(fb)) if u != fb => match self.fetch_download(u) {
+                Ok(r) => r,
+                Err(_) => self.fetch_download(fb)?,
+            },
+            (Some(u), _) | (None, Some(u)) => self.fetch_download(u)?,
+            (None, None) => bail!("No download URL"),
+        };
+        let expected = expected_download_size(response.content_length(), &info["file"]);
+        let bytes = save_download(response, output, expected)?;
         Ok(json!({"ok":true,"file":file_id,"bytes":bytes,"output":output}))
     }
     pub fn new(refresh: bool, workspace: Option<&str>) -> Result<Self> {
@@ -412,6 +494,58 @@ mod tests {
         ] {
             assert!(validate_download_url(url).is_err());
         }
+    }
+
+    #[test]
+    fn download_redirects_validate_hosts_and_strip_credentials() {
+        let base =
+            reqwest::Url::parse("https://files.slack.com/files-pri/T1-F1/download/file").unwrap();
+        let (same, send_creds) = validate_redirect_url(&base, "/files-pri/T1-F1/file.bin").unwrap();
+        assert_eq!(
+            same.as_str(),
+            "https://files.slack.com/files-pri/T1-F1/file.bin"
+        );
+        assert!(send_creds);
+
+        for cdn in [
+            "https://files-origin.slack.com/files-pri/T1-F1/file.bin",
+            "https://edge.slack-edge.com/file.bin",
+            "https://slack-files.s3.us-east-1.amazonaws.com/object?sig=abc",
+            "https://slack-files.s3.amazonaws.com/object",
+            "https://d1234.cloudfront.net/object",
+        ] {
+            let (_, creds) = validate_redirect_url(&base, cdn).unwrap();
+            assert!(!creds, "credentials must be stripped for {cdn}");
+        }
+
+        let err = validate_redirect_url(&base, "https://example.slack.com/?redir=%2Ffiles")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("sign-in"));
+
+        for bad in [
+            "http://files.slack.com/file",
+            "https://evil.test/file",
+            "https://files.slack.com.evil.test/file",
+            "https://user@files-origin.slack.com/file",
+            "https://files-origin.slack.com:8443/file",
+        ] {
+            assert!(
+                validate_redirect_url(&base, bad).is_err(),
+                "should reject {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn expected_size_prefers_content_length_and_skips_dynamic_canvas_fallback() {
+        let video = json!({"filetype": "mp4", "size": 5000});
+        assert_eq!(expected_download_size(Some(4200), &video), Some(4200));
+        assert_eq!(expected_download_size(None, &video), Some(5000));
+
+        let canvas = json!({"filetype": "quip", "size": 11500});
+        assert_eq!(expected_download_size(Some(12427), &canvas), Some(12427));
+        assert_eq!(expected_download_size(None, &canvas), None);
     }
 
     #[test]
